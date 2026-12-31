@@ -1,0 +1,6 @@
+.b2-*
+.blood/
+.DS_Store
+/out/
+/design/
+/dist/

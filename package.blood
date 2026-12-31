@@ -1,0 +1,6 @@
+Package {
+    name: "animablood"
+    version: "0.1.0"
+    entry: "animablood.main"
+    ffi: Ffi { symbols: ["art_*"] }
+}

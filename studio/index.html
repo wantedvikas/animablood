@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AnimaBlood: open animation studio for the web</title>
+<meta name="description" content="Draw, animate and add interactions in your browser, then export for the web. Open source, with an engine written in Blood.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#120a0b">
+<link rel="canonical" href="https://wantedvikas.github.io/animablood/">
+<link rel="apple-touch-icon" href="icon.png">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://wantedvikas.github.io/animablood/">
+<meta property="og:title" content="AnimaBlood: open animation studio for the web">
+<meta property="og:description" content="Draw, animate and add interactions in your browser, then export for the web. Open source, with an engine written in Blood.">
+<meta property="og:image" content="https://wantedvikas.github.io/animablood/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 28C8 25 11 6 16 4C21 6 24 25 28 28M9.5 19C13 22 19 16 22.5 19' stroke='%236d0f1c' stroke-width='7'/%3E%3Cpath d='M4 28C8 25 11 6 16 4C21 6 24 25 28 28M9.5 19C13 22 19 16 22.5 19' stroke='%23e0162b' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+/*STYLE*/
+</style>
+</head>
+<body>
+<header>
+  <button class="icon only" id="openleft" aria-label="Layers"></button>
+  <h1><svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round"><path d="M4 28C8 25 11 6 16 4C21 6 24 25 28 28M9.5 19C13 22 19 16 22.5 19" stroke="#6d0f1c" stroke-width="7"/><path d="M4 28C8 25 11 6 16 4C21 6 24 25 28 28M9.5 19C13 22 19 16 22.5 19" stroke="#e0162b" stroke-width="4"/><path class="flow" d="M4 28C8 25 11 6 16 4C21 6 24 25 28 28" stroke="#ffb0ac" stroke-width="2.2" stroke-dasharray="0 7"/><path class="flow" d="M9.5 19C13 22 19 16 22.5 19" stroke="#ffb0ac" stroke-width="1.8" stroke-dasharray="0 7"/></g></svg><span>AnimaBlood</span></h1>
+  <button id="filebtn" popovertarget="filemenu">File</button>
+  <input id="docname" aria-label="File name" maxlength="60">
+  <div class="seg" id="modes" role="group" aria-label="Workspace"></div>
+  <button class="icon hide" id="undo" aria-label="Undo"></button>
+  <button class="icon hide" id="redo" aria-label="Redo"></button>
+  <button class="main" id="export">Export</button>
+  <button class="icon only" id="openright" aria-label="Properties"></button>
+</header>
+<div id="filemenu" popover>
+  <button data-do="new">New file</button><button data-do="open">Open…</button><button data-do="savefile">Save to disk</button><button data-do="svg">Import SVG artwork…</button><hr><button data-do="dash">Example: revenue dashboard</button><button data-do="octo">Example: octopus character</button>
+</div>
+<input type="file" id="pick" hidden>
+<aside id="left" aria-label="Layers and animations"></aside>
+<main>
+  <canvas id="stage" tabindex="0" role="img" aria-label="The animation being edited"></canvas>
+  <div id="tools" role="group" aria-label="Tools"></div>
+  <div id="view"><button class="icon" id="out" aria-label="Zoom out"></button><button id="fit">Fit</button><button class="icon" id="in" aria-label="Zoom in"></button></div>
+  <p id="hint" role="status"></p>
+</main>
+<div id="bottom">
+  <div id="bar">
+    <button class="icon" id="first" aria-label="Back to start"></button>
+    <button class="icon main" id="play" aria-label="Play or pause"></button>
+    <span id="time"></span><b id="which"></b><span id="animopts"></span>
+    <div class="seg" id="speed" role="group" aria-label="Speed"></div>
+  </div>
+  <div id="tracks"></div>
+  <div id="graph" hidden></div>
+</div>
+<aside id="right" aria-label="Properties"></aside>
+<dialog id="out-dialog" aria-labelledby="ot">
+  <h2 id="ot">Export</h2>
+  <div class="kinds" id="kinds"></div>
+  <div id="options"></div>
+  <pre id="code"></pre>
+  <p class="note" id="outnote" role="status"></p>
+  <div class="end"><button id="copy">Copy code</button><button id="done">Close</button><button class="main" id="make">Download</button></div>
+</dialog>
+<script type="text/plain" id="player">/*PLAYER*/</script>
+<script type="text/plain" id="gifworker">/*GIFWORKER*/</script>
+<script type="text/plain" id="gifwasm">/*GIFWASM*/</script>
+<script>
+/*SAMPLES*/
+</script>
+<script type="module">
+/*STUDIO*/
+</script>
+</body>
+</html>

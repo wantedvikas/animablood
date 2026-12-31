@@ -1,0 +1,801 @@
+namespace animablood
+
+/// Every layer has the same list of numbers, and any of them can be animated.
+const P: u64 = 21
+const X: u64 = 0
+const Y: u64 = 1
+const ROT: u64 = 2
+const SX: u64 = 3
+const SY: u64 = 4
+const OPACITY: u64 = 5
+const W: u64 = 6
+const H: u64 = 7
+const RADIUS: u64 = 8
+const FILL: u64 = 9
+const FILL2: u64 = 10
+const STROKE: u64 = 11
+const THICK: u64 = 12
+const FROM: u64 = 13
+const TO: u64 = 14
+const GAP: u64 = 15
+const FLOW: u64 = 16
+const CURL: u64 = 17
+const SWAY: u64 = 18
+const PHASE: u64 = 19
+const VALUE: u64 = 20
+
+const GROUP: u64 = 0
+const RECT: u64 = 1
+const OVAL: u64 = 2
+const PATH: u64 = 3
+const TEXT: u64 = 4
+const LIMB: u64 = 5
+
+const ROUND: f32 = 0.5522848
+const JOINTS: u64 = 11
+
+/// A flat 2D transform: x' = a x + c y + e, y' = b x + d y + f.
+@derive(Copy)
+struct M { a: f32, b: f32, c: f32, d: f32, e: f32, f: f32 }
+
+priv struct Node {
+    kind: u64
+    parent: u64
+    /// Index just past this layer's last descendant.
+    end: u64
+    shown: bool
+    clips: bool
+    ax: f32
+    ay: f32
+    fx: f32
+    fy: f32
+    text: f32
+    side: f32
+    path: Vec<f32>
+}
+
+@derive(Copy)
+priv struct Key { t: f32, v: f32, x1: f32, y1: f32, x2: f32, y2: f32 }
+priv struct Track { slot: u64, prop: u64, keys: Vec<Key> }
+priv struct Anim { dur: f32, loops: bool, tracks: Vec<Track> }
+/// `when`: 0 at the end, 1 input on, 2 input off, 3 trigger. `from` = NONE means any state.
+@derive(Copy)
+priv struct Move { from: u64, to: u64, when: u64, input: u64, mix: f32 }
+@derive(Copy)
+priv struct Tap { node: u64, input: u64 }
+
+struct Doc {
+    w: f32
+    h: f32
+    nodes: Vec<Node>
+    base: Vec<f32>
+    anims: Vec<Anim>
+    triggers: Vec<bool>
+    moves: Vec<Move>
+    taps: Vec<Tap>
+}
+
+struct Inst {
+    doc: u64
+    live: bool
+    anim: u64
+    t: f32
+    /// The pose being left, while a blend runs.
+    from: Vec<f32>
+    age: f32
+    mix: f32
+    pose: Vec<f32>
+    on: Vec<bool>
+    px: f32
+    py: f32
+    world: Vec<M>
+    alpha: Vec<f32>
+}
+
+struct World { docs: Vec<Doc>, insts: Vec<Inst>, shape: Vec<f32> }
+
+const NONE: u64 = 1000000000
+
+// ---- reading a file. Files come from outside, so every number is checked.
+
+priv struct Reader { at: u64, ok: bool }
+
+fn num(w: [f32], mut r: Reader) -> f32 {
+    if r.at >= w.len() { r.ok = false; return 0.0 }
+    let v = w[r.at]
+    r.at += 1
+    if !std.f32.is_finite(v) { r.ok = false; return 0.0 }
+    v
+}
+
+/// A whole number below `limit`.
+fn index(w: [f32], mut r: Reader, limit: u64) -> u64 {
+    let v = num(w, mut r)
+    if v < 0.0 || v.to_u64() >= limit { r.ok = false; return 0 }
+    v.to_u64()
+}
+
+/// How many items follow. Each takes at least one number, so a count can't pass the file's size.
+fn count(w: [f32], mut r: Reader) -> u64 { index(w, mut r, w.len() + 1) }
+
+fn read(w: [f32]) -> Option<Doc> {
+    let r = Reader { at: 0, ok: true }
+    if num(w, mut r) != 1.0 { return .None }
+    let doc = Doc { w: num(w, mut r), h: num(w, mut r), nodes: [], base: [], anims: [], triggers: [], moves: [], taps: [] }
+    let n = count(w, mut r)
+    for i in 0..n {
+        if !r.ok { return .None }
+        let kind = index(w, mut r, 6)
+        let up = index(w, mut r, i + 1)
+        let shown = num(w, mut r) != 0.0
+        let clips = num(w, mut r) != 0.0
+        let ax = num(w, mut r)
+        let ay = num(w, mut r)
+        let fx = num(w, mut r)
+        let fy = num(w, mut r)
+        let text = num(w, mut r)
+        let side = num(w, mut r)
+        let size = count(w, mut r)
+        let path: Vec<f32> = []
+        for _ in 0..size {
+            if !r.ok { break }
+            path.push(num(w, mut r))
+        }
+        if kind == PATH && !path_ok(path) { return .None }
+        doc.nodes.push(Node { kind, parent: if up == 0 { NONE } else { up - 1 }, end: i + 1, shown, clips, ax, ay, fx, fy, text, side, path })
+        for _ in 0..P { doc.base.push(num(w, mut r)) }
+    }
+    // Layers come in drawing order, each group right before its contents.
+    for k in 0..n {
+        let i = n - 1 - k
+        let up = doc.nodes[i].parent
+        let end = doc.nodes[i].end
+        if up != NONE && doc.nodes[up].end < end { doc.nodes[up].end = end }
+    }
+    for i in 0..n {
+        let up = doc.nodes[i].parent
+        if up == NONE { continue }
+        // Everything between a layer and its parent must belong to that parent too.
+        if i > up + 1 && doc.nodes[i - 1].parent != up {
+            let p = i - 1
+            while p != NONE && p > up { p = doc.nodes[p].parent }
+            if p != up { return .None }
+        }
+    }
+    let anims = count(w, mut r)
+    if anims == 0 { return .None }
+    for _ in 0..anims {
+        if !r.ok { return .None }
+        let dur = num(w, mut r)
+        if dur <= 0.0 { return .None }
+        let a = Anim { dur, loops: num(w, mut r) != 0.0, tracks: [] }
+        for _ in 0..count(w, mut r) {
+            if !r.ok { return .None }
+            let slot = index(w, mut r, n)
+            let prop = index(w, mut r, P)
+            let keys: Vec<Key> = []
+            for _ in 0..count(w, mut r) {
+                if !r.ok { return .None }
+                keys.push(Key { t: num(w, mut r), v: num(w, mut r), x1: num(w, mut r), y1: num(w, mut r), x2: num(w, mut r), y2: num(w, mut r) })
+            }
+            if keys.len() == 0 { return .None }
+            a.tracks.push(Track { slot: slot * P + prop, prop, keys })
+        }
+        doc.anims.push(a)
+    }
+    for _ in 0..count(w, mut r) { doc.triggers.push(num(w, mut r) != 0.0); if !r.ok { return .None } }
+    let inputs = doc.triggers.len()
+    for _ in 0..count(w, mut r) {
+        if !r.ok { return .None }
+        let from = index(w, mut r, anims + 1)
+        let to = index(w, mut r, anims)
+        let when = index(w, mut r, 4)
+        let input = if when == 0 { num(w, mut r); 0 } else { index(w, mut r, inputs) }
+        doc.moves.push(Move { from: if from == 0 { NONE } else { from - 1 }, to, when, input, mix: num(w, mut r) })
+    }
+    for _ in 0..count(w, mut r) {
+        if !r.ok { return .None }
+        doc.taps.push(Tap { node: index(w, mut r, n), input: index(w, mut r, inputs) })
+    }
+    if r.ok && r.at == w.len() { .Some(doc) } else { .None }
+}
+
+/// A path is a list of outlines: closed, points, then x y and both handles for each point.
+fn path_ok(p: [f32]) -> bool {
+    let at: u64 = 0
+    while at < p.len() {
+        if at + 2 > p.len() || p[at + 1] < 1.0 { return false }
+        let points = p[at + 1].to_u64()
+        if points > p.len() { return false }
+        at += 2 + points * 6
+    }
+    at == p.len()
+}
+
+// ---- motion
+
+/// Height of the easing curve at `x`, found by halving.
+fn ease(k: Key, x: f32) -> f32 {
+    if k.x1 == k.y1 && k.x2 == k.y2 { return x }
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    let u = x
+    for _ in 0..18 {
+        u = (lo + hi) * 0.5
+        if cubic(k.x1, k.x2, u) < x { lo = u } else { hi = u }
+    }
+    cubic(k.y1, k.y2, u)
+}
+
+fn cubic(p: f32, q: f32, u: f32) -> f32 {
+    let v = 1.0 - u
+    3.0 * v * v * u * p + 3.0 * v * u * u * q + u * u * u
+}
+
+fn channel(a: f32, b: f32, e: f32, unit: f32) -> f32 {
+    let p = std.f32.floor(a / unit) - std.f32.floor(a / unit / 256.0) * 256.0
+    let q = std.f32.floor(b / unit) - std.f32.floor(b / unit / 256.0) * 256.0
+    std.f32.clamp(std.f32.round(p + (q - p) * e), 0.0, 255.0) * unit
+}
+
+fn blend(prop: u64, a: f32, b: f32, e: f32) -> f32 {
+    if prop == FILL || prop == FILL2 || prop == STROKE {
+        // Colours are 0xRRGGBB, and -1 is no colour.
+        if a < 0.0 || b < 0.0 { return if e < 0.5 { a } else { b } }
+        return channel(a, b, e, 65536.0) + channel(a, b, e, 256.0) + channel(a, b, e, 1.0)
+    }
+    a + (b - a) * e
+}
+
+fn sample(prop: u64, keys: [Key], t: f32) -> f32 {
+    if t <= keys[0].t { return keys[0].v }
+    for i in 1..keys.len() {
+        if t <= keys[i].t {
+            let a = keys[i - 1]
+            let e = ease(a, (t - a.t) / std.f32.max(keys[i].t - a.t, 0.0001))
+            return blend(prop, a.v, keys[i].v, e)
+        }
+    }
+    keys[keys.len() - 1].v
+}
+
+fn times(m: M, n: M) -> M {
+    M {
+        a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b,
+        c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d,
+        e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f,
+    }
+}
+
+const SAME: M = M { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+
+fn settle(doc: Doc, mut s: Inst) {
+    let n = doc.nodes.len()
+    if s.pose.len() != doc.base.len() { s.from.clear() }
+    s.pose.clear()
+    for v in doc.base { s.pose.push(v) }
+    if s.anim < doc.anims.len() {
+        for k in doc.anims[s.anim].tracks { s.pose[k.slot] = sample(k.prop, k.keys, s.t) }
+    }
+    if s.from.len() == s.pose.len() {
+        let smooth = Key { t: 0.0, v: 0.0, x1: 0.42, y1: 0.0, x2: 0.58, y2: 1.0 }
+        let e = ease(smooth, std.f32.clamp(s.age / std.f32.max(s.mix, 0.001), 0.0, 1.0))
+        for i in 0..s.pose.len() {
+            let a = s.from[i]
+            let b = s.pose[i]
+            if a == b { continue }
+            let p = i % P
+            // Ripples and flows repeat, so take the short way round.
+            s.pose[i] = if p == PHASE || p == FLOW { let d = b - a; a + (d - std.f32.round(d)) * e } else { blend(p, a, b, e) }
+        }
+        if s.age >= s.mix { s.from.clear() }
+    }
+    s.world.clear()
+    s.alpha.clear()
+    let lx = std.f32.clamp((s.px - doc.w * 0.5) / std.f32.max(doc.w * 0.5, 1.0), -1.0, 1.0)
+    let ly = std.f32.clamp((s.py - doc.h * 0.5) / std.f32.max(doc.h * 0.5, 1.0), -1.0, 1.0)
+    for i in 0..n {
+        let q = i * P
+        let up = doc.nodes[i].parent
+        let turn = std.f32.sin_cos(s.pose[q + ROT] * std.f32.PI / 180.0)
+        let m = M {
+            a: turn.1 * s.pose[q + SX], b: turn.0 * s.pose[q + SX],
+            c: -turn.0 * s.pose[q + SY], d: turn.1 * s.pose[q + SY],
+            e: s.pose[q + X] + doc.nodes[i].fx * lx, f: s.pose[q + Y] + doc.nodes[i].fy * ly,
+        }
+        let o = if doc.nodes[i].shown { std.f32.clamp(s.pose[q + OPACITY], 0.0, 1.0) } else { 0.0 }
+        let world = if up == NONE { m } else { times(s.world[up], m) }
+        let alpha = if up == NONE { o } else { o * s.alpha[up] }
+        s.world.push(world)
+        s.alpha.push(alpha)
+    }
+}
+
+fn enter(mut s: Inst, to: u64, mix: f32) {
+    if mix > 0.0 { s.from = s.pose.clone() } else { s.from.clear() }
+    s.age = 0.0
+    s.mix = mix
+    s.anim = to
+    s.t = 0.0
+}
+
+fn run(doc: Doc, mut s: Inst, dt: f32) {
+    s.t += dt
+    s.age += dt
+    let dur = doc.anims[s.anim].dur
+    let moved = false
+    for m in doc.moves {
+        if m.from != NONE && m.from != s.anim { continue }
+        if m.from == NONE && m.to == s.anim { continue }
+        let go = if m.when == 0 { s.t >= dur } else if m.when == 2 { !s.on[m.input] } else { s.on[m.input] }
+        if go { enter(mut s, m.to, m.mix); moved = true; break }
+    }
+    if !moved && s.t >= dur { s.t = if doc.anims[s.anim].loops { std.f32.rem_euclid(s.t, dur) } else { dur } }
+    for i in 0..doc.triggers.len() { if doc.triggers[i] { s.on[i] = false } }
+}
+
+// ---- shapes. An outline is: closed, curves, start x y, then 6 numbers a curve.
+// `closed` is 0 or 1, or says what a closed shape is so the player can use the browser's own: 2 a rectangle, 3 an oval.
+
+fn line(mut g: Vec<f32>, x0: f32, y0: f32, x: f32, y: f32) {
+    g.push(x0); g.push(y0); g.push(x); g.push(y); g.push(x); g.push(y)
+}
+
+fn curve(mut g: Vec<f32>, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    g.push(x1); g.push(y1); g.push(x2); g.push(y2); g.push(x); g.push(y)
+}
+
+fn oval(mut g: Vec<f32>, x: f32, y: f32, rx: f32, ry: f32) {
+    let kx = rx * ROUND
+    let ky = ry * ROUND
+    g.push(3.0); g.push(4.0); g.push(x); g.push(y - ry)
+    curve(mut g, x + kx, y - ry, x + rx, y - ky, x + rx, y)
+    curve(mut g, x + rx, y + ky, x + kx, y + ry, x, y + ry)
+    curve(mut g, x - kx, y + ry, x - rx, y + ky, x - rx, y)
+    curve(mut g, x - rx, y - ky, x - kx, y - ry, x, y - ry)
+}
+
+fn rect(mut g: Vec<f32>, x: f32, y: f32, w: f32, h: f32, radius: f32) {
+    let r = std.f32.max(0.0, std.f32.min(radius, std.f32.min(w, h) * 0.5))
+    let k = r * (1.0 - ROUND)
+    let x2 = x + w
+    let y2 = y + h
+    g.push(2.0)
+    g.push(if r > 0.0 { 8.0 } else { 4.0 })
+    g.push(x + r); g.push(y)
+    line(mut g, x + r, y, x2 - r, y)
+    if r > 0.0 { curve(mut g, x2 - k, y, x2, y + k, x2, y + r) }
+    line(mut g, x2, y + r, x2, y2 - r)
+    if r > 0.0 { curve(mut g, x2, y2 - k, x2 - k, y2, x2 - r, y2) }
+    line(mut g, x2 - r, y2, x + r, y2)
+    if r > 0.0 { curve(mut g, x + k, y2, x, y2 - k, x, y2 - r) }
+    line(mut g, x, y2 - r, x, y + r)
+    if r > 0.0 { curve(mut g, x, y + k, x + k, y, x + r, y) }
+}
+
+/// The joints of a limb that starts at 0 0 and points right.
+fn spine(p: [f32], side: f32, mut pts: Vec<f32>) {
+    pts.clear()
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let d: f32 = 0.0
+    let step = p[W] / JOINTS.to_f32()
+    pts.push(x); pts.push(y)
+    for i in 1..=JOINTS {
+        let u = i.to_f32() / JOINTS.to_f32()
+        d += side * p[CURL] * (0.35 + u * 1.25) + p[SWAY] * std.f32.sin(std.f32.TAU * (p[PHASE] - u * 0.8)) * u
+        let turn = std.f32.sin_cos(d * std.f32.PI / 180.0)
+        x += turn.1 * step
+        y += turn.0 * step
+        pts.push(x); pts.push(y)
+    }
+}
+
+fn limb(p: [f32], side: f32, mut g: Vec<f32>, dots: bool) {
+    let pts: Vec<f32> = []
+    spine(p, side, mut pts)
+    let rim: Vec<f32> = Vec.filled(48, 0.0f32)
+    let n = JOINTS
+    for i in 0..=n {
+        let a = if i == 0 { 0 } else { i - 1 }
+        let b = if i == n { n } else { i + 1 }
+        let dx = pts[b * 2] - pts[a * 2]
+        let dy = pts[b * 2 + 1] - pts[a * 2 + 1]
+        let long = std.f32.max(std.f32.hypot(dx, dy), 0.001)
+        let wide = p[H] * (1.0 - i.to_f32() / n.to_f32() * 0.86)
+        let nx = -dy / long * wide
+        let ny = dx / long * wide
+        let back = 2 * n + 1 - i
+        rim[i * 2] = pts[i * 2] + nx
+        rim[i * 2 + 1] = pts[i * 2 + 1] + ny
+        rim[back * 2] = pts[i * 2] - nx
+        rim[back * 2 + 1] = pts[i * 2 + 1] - ny
+    }
+    if dots {
+        for i in 2..10 {
+            let j = if side > 0.0 { 2 * n + 1 - i } else { i }
+            let r = p[H] * (0.242 - i.to_f32() * 0.0177)
+            oval(mut g, pts[i * 2] * 0.42 + rim[j * 2] * 0.58, pts[i * 2 + 1] * 0.42 + rim[j * 2 + 1] * 0.58, r, r)
+        }
+        return
+    }
+    let all: u64 = 24
+    g.push(1.0); g.push(all.to_f32())
+    let x = (rim[(all - 1) * 2] + rim[0]) * 0.5
+    let y = (rim[(all - 1) * 2 + 1] + rim[1]) * 0.5
+    g.push(x); g.push(y)
+    for i in 0..all {
+        let j = (i + 1) % all
+        let cx = rim[i * 2]
+        let cy = rim[i * 2 + 1]
+        let ex = (cx + rim[j * 2]) * 0.5
+        let ey = (cy + rim[j * 2 + 1]) * 0.5
+        curve(mut g, x + (cx - x) * 2.0 / 3.0, y + (cy - y) * 2.0 / 3.0, ex + (cx - ex) * 2.0 / 3.0, ey + (cy - ey) * 2.0 / 3.0, ex, ey)
+        x = ex
+        y = ey
+    }
+}
+
+fn outline(node: Node, p: [f32], mut g: Vec<f32>) {
+    g.clear()
+    let x = -node.ax * p[W]
+    let y = -node.ay * p[H]
+    if node.kind == RECT { rect(mut g, x, y, std.f32.max(p[W], 0.0), std.f32.max(p[H], 0.0), p[RADIUS]) }
+    else if node.kind == OVAL { oval(mut g, x + p[W] * 0.5, y + p[H] * 0.5, std.f32.max(p[W], 0.0) * 0.5, std.f32.max(p[H], 0.0) * 0.5) }
+    else if node.kind == LIMB { limb(p, node.side, mut g, false) }
+    // A text's box: `W` is its measured width and `H` its letter size.
+    else if node.kind == TEXT { rect(mut g, x, -p[H], p[W], p[H] * 1.25, 0.0) }
+    else if node.kind == PATH {
+        let at: u64 = 0
+        while at < node.path.len() {
+            let closed = node.path[at] != 0.0
+            let n = node.path[at + 1].to_u64()
+            let v = at + 2
+            let curves = if closed { n } else { n - 1 }
+            g.push(if closed { 1.0 } else { 0.0 }); g.push(curves.to_f32()); g.push(node.path[v]); g.push(node.path[v + 1])
+            for i in 0..curves {
+                let a = v + i * 6
+                let b = v + ((i + 1) % n) * 6
+                curve(mut g, node.path[a] + node.path[a + 4], node.path[a + 1] + node.path[a + 5], node.path[b] + node.path[b + 2], node.path[b + 1] + node.path[b + 3], node.path[b], node.path[b + 1])
+            }
+            at = v + n * 6
+        }
+    }
+}
+
+/// Calls `f` with short straight pieces of an outline: whether a new outline starts, then both ends.
+fn pieces(g: [f32], f: (bool, f32, f32, f32, f32) -> ()) {
+    let at: u64 = 0
+    while at < g.len() {
+        let n = g[at + 1].to_u64()
+        let x = g[at + 2]
+        let y = g[at + 3]
+        let first = true
+        for i in 0..n {
+            let c = at + 4 + i * 6
+            let x0 = x
+            let y0 = y
+            let flat = g[c] == x0 && g[c + 1] == y0 && g[c + 2] == g[c + 4] && g[c + 3] == g[c + 5]
+            let parts: u64 = if flat { 1 } else { 10 }
+            for j in 1..=parts {
+                let u = j.to_f32() / parts.to_f32()
+                let v = 1.0 - u
+                let nx = v * v * v * x0 + 3.0 * v * v * u * g[c] + 3.0 * v * u * u * g[c + 2] + u * u * u * g[c + 4]
+                let ny = v * v * v * y0 + 3.0 * v * v * u * g[c + 1] + 3.0 * v * u * u * g[c + 3] + u * u * u * g[c + 5]
+                f(first, x, y, nx, ny)
+                first = false
+                x = nx
+                y = ny
+            }
+        }
+        at += 4 + n * 6
+    }
+}
+
+fn length(g: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    pieces(g) { _, x, y, a, b => sum += std.f32.hypot(a - x, b - y) }
+    sum
+}
+
+// ---- drawing: a list of numbers the page turns into canvas calls
+
+/// Writes while there is room, and keeps counting after, so the page learns the size it needs.
+fn put(mut out: [f32], mut at: u64, v: f32) {
+    if at < out.len() { out[at] = v }
+    at += 1
+}
+
+fn put_all(mut out: [f32], mut at: u64, g: [f32]) { for v in g { put(mut out, mut at, v) } }
+
+fn put_m(mut out: [f32], mut at: u64, m: M) {
+    put(mut out, mut at, m.a); put(mut out, mut at, m.b); put(mut out, mut at, m.c)
+    put(mut out, mut at, m.d); put(mut out, mut at, m.e); put(mut out, mut at, m.f)
+}
+
+/// 1 shape, 2 text, 3 start of a clip, 4 end of a clip.
+fn paint(doc: Doc, s: Inst, mut g: Vec<f32>, mut out: [f32]) -> u64 {
+    let at: u64 = 0
+    let ends: Vec<u64> = []
+    let i: u64 = 0
+    while i < doc.nodes.len() {
+        while ends.len() > 0 && ends[ends.len() - 1] <= i { ends.truncate(ends.len() - 1); put(mut out, mut at, 4.0) }
+        let node = doc.nodes[i]
+        let o = s.alpha[i]
+        if o <= 0.002 { i = node.end; continue }
+        let p = s.pose[i * P..(i + 1) * P]
+        if node.kind == TEXT {
+            put(mut out, mut at, 2.0)
+            put_m(mut out, mut at, s.world[i])
+            put(mut out, mut at, o); put(mut out, mut at, p[FILL]); put(mut out, mut at, p[H]); put(mut out, mut at, node.ax)
+            put(mut out, mut at, node.text); put(mut out, mut at, p[VALUE])
+        } else if node.kind != GROUP {
+            outline(node, p, mut g)
+            let dots = node.kind == LIMB && p[STROKE] >= 0.0
+            stamp(mut out, mut at, s.world[i], o, p, g, dots)
+            if dots {
+                g.clear()
+                limb(p, node.side, mut g, true)
+                put(mut out, mut at, 1.0)
+                put_m(mut out, mut at, s.world[i])
+                put(mut out, mut at, o); put(mut out, mut at, p[STROKE])
+                for v in [-1.0f32, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] { put(mut out, mut at, v) }
+                put(mut out, mut at, g.len().to_f32())
+                put_all(mut out, mut at, g)
+                outline(node, p, mut g)
+            }
+            if node.clips && node.end > i + 1 {
+                put(mut out, mut at, 3.0)
+                put_m(mut out, mut at, s.world[i])
+                put(mut out, mut at, g.len().to_f32())
+                put_all(mut out, mut at, g)
+                ends.push(node.end)
+            }
+        }
+        i += 1
+    }
+    for _ in 0..ends.len() { put(mut out, mut at, 4.0) }
+    at
+}
+
+fn stamp(mut out: [f32], mut at: u64, m: M, o: f32, p: [f32], g: [f32], dots: bool) {
+    let thick = if dots { 0.0 } else { p[THICK] }
+    let stroke = if thick > 0.0 { p[STROKE] } else { -1.0 }
+    let dash: f32 = 0.0
+    let space: f32 = 0.0
+    let shift: f32 = 0.0
+    if stroke >= 0.0 {
+        if p[GAP] > 0.0 {
+            space = p[GAP]
+            shift = -p[FLOW] * p[GAP]
+        } else if p[FROM] > 0.0 || p[TO] < 1.0 {
+            let long = length(g)
+            let part = std.f32.min(p[TO], 1.0) - std.f32.max(p[FROM], 0.0)
+            if part <= 0.0 { stroke = -1.0 }
+            dash = part * long
+            space = long * 2.0 + 1.0
+            shift = -std.f32.max(p[FROM], 0.0) * long
+        }
+    }
+    if stroke < 0.0 && p[FILL] < 0.0 { return }
+    let top: f32 = 0.0
+    let low: f32 = 0.0
+    if p[FILL2] >= 0.0 {
+        top = 1000000.0
+        low = -1000000.0
+        pieces(g) { _, _, y, _, b => top = std.f32.min(top, std.f32.min(y, b)); low = std.f32.max(low, std.f32.max(y, b)) }
+    }
+    put(mut out, mut at, 1.0)
+    put_m(mut out, mut at, m)
+    for v in [o, p[FILL], p[FILL2], stroke, thick, dash, space, shift, top, low, g.len().to_f32()] { put(mut out, mut at, v) }
+    put_all(mut out, mut at, g)
+}
+
+// ---- pointing at things
+
+fn undo(m: M, x: f32, y: f32) -> Option<(f32, f32)> {
+    let det = m.a * m.d - m.b * m.c
+    if std.f32.abs(det) < 0.000001 { return .None }
+    let u = x - m.e
+    let v = y - m.f
+    .Some(((m.d * u - m.c * v) / det, (m.a * v - m.b * u) / det))
+}
+
+/// The front layer under a point.
+fn hit(doc: Doc, s: Inst, mut g: Vec<f32>, x: f32, y: f32) -> u64 {
+    let n = doc.nodes.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        let node = doc.nodes[i]
+        if node.kind == GROUP || s.alpha[i] <= 0.01 { continue }
+        let .Some(at) = undo(s.world[i], x, y) else { continue }
+        let p = s.pose[i * P..(i + 1) * P]
+        outline(node, p, mut g)
+        let inside = false
+        let near: f32 = 1000000.0
+        pieces(g) { _, x0, y0, x1, y1 =>
+            if (y0 > at.1) != (y1 > at.1) && at.0 < (x1 - x0) * (at.1 - y0) / (y1 - y0) + x0 { inside = !inside }
+            let dx = x1 - x0
+            let dy = y1 - y0
+            let u = std.f32.clamp(((at.0 - x0) * dx + (at.1 - y0) * dy) / std.f32.max(dx * dx + dy * dy, 0.0001), 0.0, 1.0)
+            near = std.f32.min(near, std.f32.hypot(x0 + dx * u - at.0, y0 + dy * u - at.1))
+        }
+        if inside && (p[FILL] >= 0.0 || node.kind == TEXT) { return i }
+        if p[STROKE] >= 0.0 && p[THICK] > 0.0 && near <= p[THICK] * 0.5 + 3.0 { return i }
+    }
+    NONE
+}
+
+/// The input that a tap here would change.
+fn tapped(doc: Doc, s: Inst, mut g: Vec<f32>, x: f32, y: f32) -> u64 {
+    let i = hit(doc, s, mut g, x, y)
+    while i != NONE {
+        for t in doc.taps { if t.node == i { return t.input } }
+        i = doc.nodes[i].parent
+    }
+    NONE
+}
+
+/// The box around a layer and everything in it, then its parent's transform.
+fn frame(doc: Doc, s: Inst, mut g: Vec<f32>, i: u64, mut out: [f32]) {
+    let lo_x: f32 = 1000000.0
+    let lo_y: f32 = 1000000.0
+    let hi_x: f32 = -1000000.0
+    let hi_y: f32 = -1000000.0
+    for j in i..doc.nodes[i].end {
+        if doc.nodes[j].kind == GROUP || s.alpha[j] <= 0.0 { continue }
+        outline(doc.nodes[j], s.pose[j * P..(j + 1) * P], mut g)
+        let m = s.world[j]
+        pieces(g) { first, x0, y0, x1, y1 =>
+            if first {
+                let x = m.a * x0 + m.c * y0 + m.e
+                let y = m.b * x0 + m.d * y0 + m.f
+                lo_x = std.f32.min(lo_x, x); hi_x = std.f32.max(hi_x, x)
+                lo_y = std.f32.min(lo_y, y); hi_y = std.f32.max(hi_y, y)
+            }
+            let x = m.a * x1 + m.c * y1 + m.e
+            let y = m.b * x1 + m.d * y1 + m.f
+            lo_x = std.f32.min(lo_x, x); hi_x = std.f32.max(hi_x, x)
+            lo_y = std.f32.min(lo_y, y); hi_y = std.f32.max(hi_y, y)
+        }
+    }
+    let up = doc.nodes[i].parent
+    let at: u64 = 0
+    for v in [lo_x, lo_y, hi_x, hi_y] { put(mut out, mut at, v) }
+    put_m(mut out, mut at, if up == NONE { SAME } else { s.world[up] })
+    put_m(mut out, mut at, s.world[i])
+}
+
+// ---- what the page calls. Files and copies are numbered from 1; 0 means it didn't work.
+
+@export("art_open") pub fn art_open() -> u64 { std.hot.box_new(World { docs: [], insts: [], shape: [] }) }
+
+/// Reads a file. With `slot` it replaces that file, and copies of it carry on.
+@export("art_load") pub fn art_load(h: u64, words: [f32], slot: u32) -> u32 {
+    let .Some(doc) = read(words) else { return 0 }
+    std.hot.with_box_mut<World, u32>(h) { mut w =>
+        let i = slot.to_u64()
+        if i == 0 || i > w.docs.len() {
+            w.docs.push(move doc)
+            w.docs.len().to_u32()
+        } else {
+            for s in mut w.insts {
+                if s.doc != i - 1 { continue }
+                if s.anim >= doc.anims.len() { s.anim = 0; s.t = 0.0 }
+                s.on.truncate(doc.triggers.len())
+                while s.on.len() < doc.triggers.len() { s.on.push(false) }
+                settle(doc, mut s)
+            }
+            w.docs[i - 1] = move doc
+            slot
+        }
+    }
+}
+
+@export("art_new") pub fn art_new(h: u64, doc: u32) -> u32 {
+    std.hot.with_box_mut<World, u32>(h) { mut w =>
+        if doc == 0 || doc.to_u64() > w.docs.len() { return 0 }
+        let d = doc.to_u64() - 1
+        let s = Inst { doc: d, live: true, anim: 0, t: 0.0, from: [], age: 0.0, mix: 0.0, pose: [], on: Vec.filled(w.docs[d].triggers.len(), false), px: w.docs[d].w * 0.5, py: w.docs[d].h * 0.5, world: [], alpha: [] }
+        settle(w.docs[d], mut s)
+        for i in 0..w.insts.len() { if !w.insts[i].live { w.insts[i] = move s; return (i + 1).to_u32() } }
+        w.insts.push(move s)
+        w.insts.len().to_u32()
+    }
+}
+
+@export("art_drop") pub fn art_drop(h: u64, inst: u32) {
+    std.hot.with_box_mut<World, ()>(h) { mut w => w.insts[inst.to_u64() - 1].live = false }
+}
+
+/// Moves on by `dt` seconds, following the state machine. Returns the state it is in.
+@export("art_step") pub fn art_step(h: u64, inst: u32, dt: f32, px: f32, py: f32) -> u32 {
+    std.hot.with_box_mut<World, u32>(h) { mut w =>
+        let i = inst.to_u64() - 1
+        let d = w.insts[i].doc
+        w.insts[i].px = px
+        w.insts[i].py = py
+        run(w.docs[d], mut w.insts[i], std.f32.clamp(dt, 0.0, 3600.0))
+        settle(w.docs[d], mut w.insts[i])
+        w.insts[i].anim.to_u32()
+    }
+}
+
+/// Shows one moment of one animation. An animation past the last one shows the layers at rest.
+@export("art_seek") pub fn art_seek(h: u64, inst: u32, anim: u32, t: f32) {
+    std.hot.with_box_mut<World, ()>(h) { mut w =>
+        let i = inst.to_u64() - 1
+        let d = w.insts[i].doc
+        w.insts[i].from.clear()
+        w.insts[i].px = w.docs[d].w * 0.5
+        w.insts[i].py = w.docs[d].h * 0.5
+        w.insts[i].anim = anim.to_u64()
+        w.insts[i].t = t
+        settle(w.docs[d], mut w.insts[i])
+        if w.insts[i].anim >= w.docs[d].anims.len() { w.insts[i].anim = 0 }
+    }
+}
+
+@export("art_time") pub fn art_time(h: u64, inst: u32) -> f32 { std.hot.with_box<World, f32>(h) { w => w.insts[inst.to_u64() - 1].t } }
+
+@export("art_set") pub fn art_set(h: u64, inst: u32, input: u32, on: u32) {
+    std.hot.with_box_mut<World, ()>(h) { mut w =>
+        let i = inst.to_u64() - 1
+        if input.to_u64() < w.insts[i].on.len() { w.insts[i].on[input.to_u64()] = on != 0 }
+    }
+}
+
+@export("art_get") pub fn art_get(h: u64, inst: u32, input: u32) -> u32 {
+    std.hot.with_box<World, u32>(h) { w =>
+        let on = w.insts[inst.to_u64() - 1].on
+        if input.to_u64() < on.len() && on[input.to_u64()] { 1 } else { 0 }
+    }
+}
+
+/// Is there something to tap here? With `press`, taps it.
+@export("art_tap") pub fn art_tap(h: u64, inst: u32, x: f32, y: f32, press: u32) -> u32 {
+    std.hot.with_box_mut<World, u32>(h) { mut w =>
+        let i = inst.to_u64() - 1
+        let d = w.insts[i].doc
+        let input = tapped(w.docs[d], w.insts[i], mut w.shape, x, y)
+        if input == NONE { return 0 }
+        if press != 0 { w.insts[i].on[input] = w.docs[d].triggers[input] || !w.insts[i].on[input] }
+        1
+    }
+}
+
+/// Returns how many numbers the picture takes; if that's more than `out` holds, ask again with more room.
+@export("art_draw") pub fn art_draw(h: u64, inst: u32, mut out: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(h)
+    let i = inst.to_u64() - 1
+    let n = paint(w.docs[w.insts[i].doc], w.insts[i], mut w.shape, mut out)
+    std.hot.box_put(h, move w)
+    n.to_u32()
+}
+
+// These serve the editor.
+
+@export("art_hit") pub fn art_hit(h: u64, inst: u32, x: f32, y: f32) -> i32 {
+    std.hot.with_box_mut<World, i32>(h) { mut w =>
+        let i = inst.to_u64() - 1
+        let d = w.insts[i].doc
+        let n = hit(w.docs[d], w.insts[i], mut w.shape, x, y)
+        if n == NONE { -1 } else { n.to_i32() }
+    }
+}
+
+@export("art_frame") pub fn art_frame(h: u64, inst: u32, node: u32, mut out: [f32]) {
+    let w = std.hot.box_take<World>(h)
+    let i = inst.to_u64() - 1
+    let d = w.insts[i].doc
+    if node.to_u64() < w.docs[d].nodes.len() { frame(w.docs[d], w.insts[i], mut w.shape, node.to_u64(), mut out) }
+    std.hot.box_put(h, move w)
+}
+
+@export("art_pose") pub fn art_pose(h: u64, inst: u32, mut out: [f32]) -> u32 {
+    let w = std.hot.box_take<World>(h)
+    let at: u64 = 0
+    put_all(mut out, mut at, w.insts[inst.to_u64() - 1].pose)
+    std.hot.box_put(h, move w)
+    at.to_u32()
+}

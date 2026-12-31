@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset=utf-8><body style="margin:0;background:#000;display:grid;grid-template-columns:repeat(10,1fr);gap:4px"><script type="module">
+// Speed of 100 copies: bench.html?dash or ?octo, and &before for the build saved as before.js.
+const { AnimaPlayer } = await import(location.search.includes('before') ? './before.js' : './animablood.js')
+// speed.mjs puts the two examples in localStorage.
+const b=Uint8Array.from(atob(localStorage.getItem('bench-'+(location.search.slice(1).split('&')[0]||'dash'))),c=>c.charCodeAt(0)).buffer
+let cost=0; const st=AnimaPlayer.prototype.step; AnimaPlayer.prototype.step=function(d){const a=performance.now();st.call(this,d);cost+=performance.now()-a}
+const all=[];for(let i=0;i<100;i++){const p=document.createElement('animablood-player');document.body.append(p);all.push(p);p.load(b)}
+globalThis.measure=async(ms=5000)=>{const f=[];cost=0;let l=performance.now(),s=l;await new Promise(ok=>{const g=n=>{f.push(n-l);l=n;n-s>ms?ok():requestAnimationFrame(g)};requestAnimationFrame(g)});f.sort((a,b)=>a-b);return{frames:f.length,fps:+(f.length/ms*1000).toFixed(1),slowest5pct:+f[Math.floor(f.length*.95)].toFixed(1),scriptMsPerFrame:+(cost/f.length).toFixed(2),states:[...new Set(all.map(p=>p.state))],playing:all.filter(p=>p.seen).length,size:all[0].clientWidth}}
+</script>

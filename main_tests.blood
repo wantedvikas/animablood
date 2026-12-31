@@ -1,0 +1,127 @@
+namespace animablood
+
+/// One layer: a kind, its parent (counted from 1), and all its numbers at rest.
+fn layer(mut w: Vec<f32>, kind: f32, up: f32, clips: f32, path: [f32], x: f32, y: f32, wide: f32, tall: f32) {
+    for v in [kind, up, 1.0f32, clips, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, path.len().to_f32()] { w.push(v) }
+    for v in path { w.push(v) }
+    for v in [x, y, 0.0f32, 1.0, 1.0, 1.0, wide, tall, 0.0, 16711680.0, -1.0, -1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] { w.push(v) }
+}
+
+/// A group at 100 50 holding a 40 x 20 box, then a box behind nothing at 0 0.
+/// Animations: 0 rests, 1 slides the box by 100 in a second. Tapping the box fires input 0; input 1 is a switch.
+fn sample_file() -> Vec<f32> {
+    let w: Vec<f32> = [1.0, 400.0, 300.0, 3.0]
+    layer(mut w, 0.0, 0.0, 0.0, [], 100.0, 50.0, 0.0, 0.0)
+    layer(mut w, 1.0, 1.0, 0.0, [], 0.0, 0.0, 40.0, 20.0)
+    layer(mut w, 1.0, 0.0, 0.0, [], 0.0, 0.0, 10.0, 10.0)
+    for v in [2.0f32, 1.0, 1.0, 0.0] { w.push(v) }
+    for v in [1.0f32, 0.0, 1.0, 1.0, 0.0, 2.0] { w.push(v) }
+    for v in [0.0f32, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 100.0, 0.0, 0.0, 1.0, 1.0] { w.push(v) }
+    for v in [2.0f32, 1.0, 0.0] { w.push(v) }
+    for v in [3.0f32, 1.0, 1.0, 3.0, 0.0, 0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0] { w.push(v) }
+    for v in [1.0f32, 1.0, 0.0] { w.push(v) }
+    w
+}
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 }
+
+test "a file loads, and a damaged one is refused" {
+    let w = sample_file()
+    assert read(w) is .Some(_)
+    // Cut anywhere, it must say no instead of crashing.
+    for n in 0..w.len() { assert read(w[0..n]) is .None }
+}
+
+test "any single wrong number is survived" {
+    let w = sample_file()
+    for i in 0..w.len() {
+        for bad in [-1.0f32, 0.0, 3.0, 7.5, 1000000000.0, std.f32.NAN, std.f32.INFINITY] {
+            let old = w[i]
+            w[i] = bad
+            let h = art_open()
+            let d = art_load(h, w, 0)
+            if d != 0 {
+                let s = art_new(h, d)
+                let out: Vec<f32> = Vec.filled(4000, 0.0f32)
+                for _ in 0..4 { art_step(h, s, 0.3, 5.0, 5.0); art_draw(h, s, mut out); art_tap(h, s, 101.0, 51.0, 1) }
+                for n in 0u32..3 { art_frame(h, s, n, mut out) }
+            }
+            std.hot.box_drop<World>(h)
+            w[i] = old
+        }
+    }
+}
+
+test "keyframes, groups and hits" {
+    let h = art_open()
+    let s = art_new(h, art_load(h, sample_file(), 0))
+    let out: Vec<f32> = Vec.filled(14, 0.0f32)
+    art_seek(h, s, 1, 0.25)
+    art_frame(h, s, 1, mut out)
+    assert close(out[0], 125.0) && close(out[1], 50.0) && close(out[2], 165.0) && close(out[3], 70.0)
+    art_frame(h, s, 0, mut out)
+    assert close(out[0], 125.0)
+    assert art_hit(h, s, 130.0, 60.0) == 1
+    assert art_hit(h, s, 5.0, 5.0) == 2
+    assert art_hit(h, s, 300.0, 200.0) == -1
+    // Past the last animation: the layers at rest.
+    art_seek(h, s, 9, 0.0)
+    art_frame(h, s, 1, mut out)
+    assert close(out[0], 100.0)
+}
+
+test "a tap fires, blends over, and comes back at the end" {
+    let h = art_open()
+    let s = art_new(h, art_load(h, sample_file(), 0))
+    assert art_tap(h, s, 300.0, 200.0, 1) == 0
+    assert art_tap(h, s, 110.0, 60.0, 0) == 1
+    assert art_step(h, s, 0.1, 0.0, 0.0) == 0
+    assert art_tap(h, s, 110.0, 60.0, 1) == 1
+    assert art_step(h, s, 0.1, 0.0, 0.0) == 1
+    let out: Vec<f32> = Vec.filled(14, 0.0f32)
+    art_step(h, s, 0.25, 0.0, 0.0)
+    art_frame(h, s, 1, mut out)
+    // Halfway through a half-second blend, a quarter of the way along.
+    assert close(out[0], 112.5)
+    assert art_step(h, s, 0.8, 0.0, 0.0) == 0
+    // A trigger is used up by one step.
+    assert art_step(h, s, 0.1, 0.0, 0.0) == 0
+}
+
+test "a reloaded file keeps its place" {
+    let h = art_open()
+    let d = art_load(h, sample_file(), 0)
+    let s = art_new(h, d)
+    art_seek(h, s, 1, 0.5)
+    assert art_load(h, sample_file(), d) == d
+    assert close(art_time(h, s), 0.5)
+    let out: Vec<f32> = Vec.filled(14, 0.0f32)
+    art_frame(h, s, 1, mut out)
+    assert close(out[0], 150.0)
+}
+
+test "colours blend by channel" {
+    assert blend(FILL, 16711680.0, 255.0, 0.5) == 8388736.0
+    assert blend(FILL, 16711680.0, 255.0, 0.0) == 16711680.0
+    assert blend(FILL, 16711680.0, 255.0, 1.0) == 255.0
+}
+
+test "drawing asks for more room instead of overflowing, and clips end" {
+    let w: Vec<f32> = [1.0, 400.0, 300.0, 2.0]
+    layer(mut w, 2.0, 0.0, 1.0, [], 0.0, 0.0, 40.0, 40.0)
+    layer(mut w, 5.0, 1.0, 0.0, [], 0.0, 0.0, 90.0, 10.0)
+    for v in [1.0f32, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0] { w.push(v) }
+    let h = art_open()
+    let s = art_new(h, art_load(h, w, 0))
+    let small: Vec<f32> = Vec.filled(3, 0.0f32)
+    let n = art_draw(h, s, mut small)
+    let out: Vec<f32> = Vec.filled(n.to_u64(), 0.0f32)
+    assert art_draw(h, s, mut out) == n
+    assert out[0] == 1.0 && out[out.len() - 1] == 4.0
+}
+
+test "half a circle is drawn as half its length" {
+    let g: Vec<f32> = []
+    oval(mut g, 0.0, 0.0, 10.0, 10.0)
+    assert std.f32.abs(length(g) - 62.83) < 0.2
+}
